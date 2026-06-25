@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>予測結果ビュー</title>
+<style>
+  :root {
+    --bg: #111;
+    --panel: #1c1c1c;
+    --fg: #eee;
+    --accent: #4cc2ff;
+    --accent-dim: #2b6f8f;
+    --danger: #ff4d4d;
+    --ok: #4caf50;
+    --warn: #ffb84d;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg); color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  .container { padding: 12px; max-width: 1200px; margin: 0 auto; }
+  h1 { font-size: 18px; margin: 0 0 10px; }
+  .nav a { color: var(--accent); text-decoration: none; font-size: 13px; margin-right: 12px; }
+
+  textarea {
+    width: 100%;
+    min-height: 110px;
+    background: #0a0a0a;
+    color: var(--fg);
+    border: 1px solid #333;
+    border-radius: 6px;
+    padding: 8px;
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: 12px;
+    resize: vertical;
+  }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+  button {
+    background: var(--accent-dim);
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    padding: 8px 14px;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  button.secondary { background: #333; }
+  .filter-btn {
+    background: #2a2a2a;
+    color: var(--fg);
+    border: 2px solid #333;
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .filter-btn.active {
+    border-color: var(--accent);
+    background: var(--accent-dim);
+  }
+  .summary {
+    background: var(--panel);
+    padding: 10px 14px;
+    border-radius: 8px;
+    display: flex; gap: 20px; flex-wrap: wrap;
+    font-size: 14px;
+  }
+  .summary .big { font-size: 22px; font-weight: bold; }
+  .summary .ok  { color: var(--ok); }
+  .summary .bad { color: var(--danger); }
+
+  table.confusion {
+    border-collapse: collapse;
+    margin: 10px 0;
+    font-size: 12px;
+  }
+  .confusion th, .confusion td {
+    border: 1px solid #333;
+    padding: 4px 6px;
+    text-align: center;
+    min-width: 28px;
+  }
+  .confusion th { background: var(--panel); color: var(--fg); }
+  .confusion td.diag { background: #163; color: #cfc; font-weight: bold; }
+  .confusion td.off  { color: var(--danger); }
+  .confusion td.zero { color: #444; }
+  .confusion .corner { background: var(--panel); }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(86px, 1fr));
+    gap: 6px;
+    margin-top: 10px;
+  }
+  .cell {
+    background: #222;
+    border: 2px solid #333;
+    border-radius: 6px;
+    padding: 4px;
+  }
+  .cell.wrong { border-color: var(--danger); background: #3a1010; }
+  .cell.right { border-color: #2a4; background: #102810; }
+  .cell canvas {
+    display: block;
+    width: 100%;
+    aspect-ratio: 9 / 16;
+    background: #fff;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    border-radius: 3px;
+  }
+  .cell .meta {
+    font-size: 11px;
+    margin-top: 4px;
+    text-align: center;
+  }
+  .arrow { opacity: 0.6; margin: 0 3px; }
+  .actual { color: var(--accent); font-weight: bold; }
+  .pred   { font-weight: bold; }
+  .pred.bad { color: var(--danger); }
+  .pred.good { color: var(--ok); }
+  .testidx { display: block; opacity: 0.6; font-size: 10px; }
+
+  .section-title {
+    margin: 18px 0 6px;
+    font-size: 14px;
+    opacity: 0.85;
+    border-bottom: 1px solid #333;
+    padding-bottom: 4px;
+  }
+  .err { color: var(--danger); font-size: 13px; }
+  .hint { opacity: 0.7; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>予測結果ビュー
+    <span class="nav" style="margin-left:10px; font-weight:normal;">
+      <a href="/">入力</a><a href="/edit">編集</a>
+    </span>
+  </h1>
+
+  <div class="hint">
+    予測結果CSVを下に貼り付け、「解析」を押してください。
+    各行に <code>Original_CSV_Row</code>(dataset.csv内の行番号)、<code>Actual Label</code>、<code>Predicted Label</code> が含まれていれば自動的に画像と対応付けます。
+    ヘッダ有無・pandasのインデックス列の有無は自動判定します。
+  </div>
+
+  <textarea id="csv" placeholder=",Test_Sample_ID,Original_CSV_Row,Actual Label,Predicted Label,Correct&#10;0,0,42,0,2,False&#10;1,1,43,0,0,True&#10;..."></textarea>
+  <div class="row">
+    <button id="parseBtn">解析</button>
+    <button class="secondary" id="clearBtn">クリア</button>
+    <span class="err" id="err"></span>
+  </div>
+
+  <div id="result" style="display:none;">
+    <div class="summary" id="summary"></div>
+
+    <div class="section-title">混同行列 (行=正解, 列=予測)</div>
+    <div id="confusion"></div>
+
+    <div class="section-title">サンプル表示</div>
+    <div class="row">
+      <span class="hint">表示:</span>
+      <button class="filter-btn active" data-mode="wrong">誤りのみ</button>
+      <button class="filter-btn" data-mode="all">全件</button>
+      <button class="filter-btn" data-mode="right">正解のみ</button>
+      <span class="hint" style="margin-left:8px;">正解ラベル:</span>
+      <span id="labelFilters"></span>
+    </div>
+    <div class="grid" id="grid"></div>
+  </div>
+</div>
+
+<script>
+const GRID_W = 9, GRID_H = 16;
+const csvEl = document.getElementById('csv');
+const parseBtn = document.getElementById('parseBtn');
+const clearBtn = document.getElementById('clearBtn');
+const errEl = document.getElementById('err');
+const resultEl = document.getElementById('result');
+const summaryEl = document.getElementById('summary');
+const confusionEl = document.getElementById('confusion');
+const gridEl = document.getElementById('grid');
+const labelFiltersEl = document.getElementById('labelFilters');
+
+let predictions = []; // [{origRow, actual, predicted, correct, pixels|null, labelMismatch}]
+let mode = 'wrong';   // 'wrong' | 'all' | 'right'
+let labelFilter = 'all'; // 'all' | 0..9
+
+function parseCSV(text) {
+  // Locate Original_CSV_Row / Actual / Predicted by header when present,
+  // otherwise infer columns positionally based on width.
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (lines.length === 0) return [];
+
+  const norm = s => s.toLowerCase().replace(/[\s_]/g, '');
+  const isNum = s => s !== '' && /^-?\d+$/.test(s);
+  const isBool = s => /^(true|false)$/i.test(s);
+
+  let origCol = -1, actCol = -1, predCol = -1, dataStart = 0;
+  const first = lines[0].split(',').map(s => s.trim());
+  const hasHeader = first.some(s => s !== '' && !isNum(s) && !isBool(s));
+
+  if (hasHeader) {
+    dataStart = 1;
+    for (let i = 0; i < first.length; i++) {
+      const n = norm(first[i]);
+      if (n === 'originalcsvrow' || n === 'datasetrow' || n === 'csvrow' || n === 'datasetindex' || n === 'rowindex') origCol = i;
+      else if (n === 'actuallabel' || n === 'actual' || n === 'truelabel' || n === 'label' || n === 'y' || n === 'ytrue') actCol = i;
+      else if (n === 'predictedlabel' || n === 'predicted' || n === 'prediction' || n === 'pred' || n === 'ypred') predCol = i;
+    }
+  }
+
+  // Fallback: positional inference from the first data row's width
+  if (actCol < 0 || predCol < 0) {
+    const sampleRow = (lines[dataStart] || '').split(',');
+    const w = sampleRow.length;
+    if (w === 6) { origCol = 2; actCol = 3; predCol = 4; }       // pdIdx, testId, orig, actual, pred, correct
+    else if (w === 5) { origCol = 1; actCol = 2; predCol = 3; }  // testId, orig, actual, pred, correct
+    else if (w === 4) { origCol = 0; actCol = 1; predCol = 2; }  // orig, actual, pred, correct
+    else if (w === 3) { origCol = 0; actCol = 1; predCol = 2; }  // orig, actual, pred
+  }
+
+  if (actCol < 0 || predCol < 0) {
+    throw new Error('列構成を特定できませんでした。ヘッダ行か列順を確認してください。');
+  }
+
+  const out = [];
+  for (let li = dataStart; li < lines.length; li++) {
+    const parts = lines[li].split(',').map(s => s.trim());
+    const actual = parseInt(parts[actCol], 10);
+    const predicted = parseInt(parts[predCol], 10);
+    if (Number.isNaN(actual) || Number.isNaN(predicted)) continue;
+    const orig = origCol >= 0 ? parseInt(parts[origCol], 10) : NaN;
+    out.push({
+      origRow: Number.isNaN(orig) ? null : orig,
+      actual,
+      predicted,
+      correct: actual === predicted,
+      testIdx: out.length,
+    });
+  }
+  return out;
+}
+
+async function fetchItems() {
+  const r = await fetch('/data');
+  if (!r.ok) throw new Error('GET /data failed: ' + r.status);
+  const j = await r.json();
+  return j.items;
+}
+
+function attachPixels(preds, items) {
+  const byI = new Map(items.map(it => [it.i, it]));
+  const missing = [];
+  let mismatch = 0;
+  for (const p of preds) {
+    const s = p.origRow != null ? byI.get(p.origRow) : null;
+    if (s) {
+      p.pixels = s.pixels;
+      p.labelInDataset = s.label;
+      if (s.label !== p.actual) { p.labelMismatch = true; mismatch++; }
+    } else {
+      p.pixels = null;
+      if (p.origRow != null) missing.push(p.origRow);
+    }
+  }
+  return { missing, mismatch };
+}
+
+function drawCanvas(canvas, pixels) {
+  canvas.width = GRID_W; canvas.height = GRID_H;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(GRID_W, GRID_H);
+  for (let i = 0; i < pixels.length; i++) {
+    const v = pixels[i] ? 0 : 255;
+    img.data[i*4] = v; img.data[i*4+1] = v; img.data[i*4+2] = v; img.data[i*4+3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+function renderSummary() {
+  const total = predictions.length;
+  const correct = predictions.filter(p => p.correct).length;
+  const wrong = total - correct;
+  const acc = total ? (correct / total * 100).toFixed(1) : '0.0';
+  summaryEl.innerHTML = `
+    <div>件数: <span class="big">${total}</span></div>
+    <div>正解: <span class="big ok">${correct}</span></div>
+    <div>誤り: <span class="big bad">${wrong}</span></div>
+    <div>精度: <span class="big">${acc}%</span></div>
+  `;
+}
+
+function renderConfusion() {
+  const mat = Array.from({ length: 10 }, () => Array(10).fill(0));
+  for (const p of predictions) {
+    if (p.actual >= 0 && p.actual < 10 && p.predicted >= 0 && p.predicted < 10) {
+      mat[p.actual][p.predicted]++;
+    }
+  }
+  let html = '<table class="confusion"><thead><tr><th class="corner">A↓ / P→</th>';
+  for (let c = 0; c < 10; c++) html += `<th>${c}</th>`;
+  html += '<th>合計</th><th>正解率</th></tr></thead><tbody>';
+  for (let r = 0; r < 10; r++) {
+    const rowSum = mat[r].reduce((a, b) => a + b, 0);
+    const accR = rowSum ? (mat[r][r] / rowSum * 100).toFixed(0) + '%' : '-';
+    html += `<tr><th>${r}</th>`;
+    for (let c = 0; c < 10; c++) {
+      const v = mat[r][c];
+      const cls = v === 0 ? 'zero' : (r === c ? 'diag' : 'off');
+      html += `<td class="${cls}">${v}</td>`;
+    }
+    html += `<td>${rowSum}</td><td>${accR}</td></tr>`;
+  }
+  html += '</tbody></table>';
+  confusionEl.innerHTML = html;
+}
+
+function buildLabelFilters() {
+  labelFiltersEl.innerHTML = '';
+  const opts = ['all', 0,1,2,3,4,5,6,7,8,9];
+  opts.forEach(o => {
+    const b = document.createElement('button');
+    b.className = 'filter-btn' + (o === labelFilter ? ' active' : '');
+    b.textContent = o === 'all' ? 'すべて' : o;
+    b.addEventListener('click', () => {
+      labelFilter = o;
+      [...labelFiltersEl.children].forEach((c, idx) => c.classList.toggle('active', opts[idx] === labelFilter));
+      renderGrid();
+    });
+    labelFiltersEl.appendChild(b);
+  });
+}
+
+function renderGrid() {
+  const visible = predictions.filter(p => {
+    if (mode === 'wrong' && p.correct) return false;
+    if (mode === 'right' && !p.correct) return false;
+    if (labelFilter !== 'all' && p.actual !== labelFilter) return false;
+    return true;
+  });
+  gridEl.innerHTML = '';
+  for (const p of visible) {
+    const cell = document.createElement('div');
+    cell.className = 'cell ' + (p.correct ? 'right' : 'wrong');
+    if (p.pixels) {
+      const cv = document.createElement('canvas');
+      drawCanvas(cv, p.pixels);
+      cell.appendChild(cv);
+    } else {
+      const ph = document.createElement('div');
+      ph.style.cssText = 'aspect-ratio:9/16; background:#444; display:flex; align-items:center; justify-content:center; font-size:10px; color:#aaa; border-radius:3px;';
+      ph.textContent = '画像なし';
+      cell.appendChild(ph);
+    }
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    const mismatchMark = p.labelMismatch ? ' <span title="dataset側ラベルと不一致" style="color:#ffb84d;">⚠</span>' : '';
+    meta.innerHTML = `
+      <span class="actual">${p.actual}</span>
+      <span class="arrow">→</span>
+      <span class="pred ${p.correct ? 'good' : 'bad'}">${p.predicted}</span>${mismatchMark}
+      <span class="testidx">test #${p.testIdx}${p.origRow != null ? ' / ds #'+p.origRow : ''}</span>
+    `;
+    cell.appendChild(meta);
+    gridEl.appendChild(cell);
+  }
+  if (visible.length === 0) {
+    gridEl.innerHTML = '<div style="opacity:0.6; padding:20px;">該当なし</div>';
+  }
+}
+
+document.querySelectorAll('.filter-btn[data-mode]').forEach(b => {
+  b.addEventListener('click', () => {
+    mode = b.dataset.mode;
+    document.querySelectorAll('.filter-btn[data-mode]').forEach(c => c.classList.toggle('active', c.dataset.mode === mode));
+    renderGrid();
+  });
+});
+
+parseBtn.addEventListener('click', async () => {
+  errEl.textContent = '';
+  const text = csvEl.value.trim();
+  if (!text) { errEl.textContent = 'CSVを貼り付けてください'; return; }
+  let preds;
+  try {
+    preds = parseCSV(text);
+  } catch (e) {
+    errEl.textContent = 'CSVの解析に失敗: ' + e.message;
+    return;
+  }
+  if (preds.length === 0) { errEl.textContent = '有効な行が見つかりません'; return; }
+
+  let items;
+  try {
+    items = await fetchItems();
+  } catch (e) {
+    errEl.textContent = e.message;
+    return;
+  }
+
+  const { missing, mismatch } = attachPixels(preds, items);
+  predictions = preds;
+
+  const warns = [];
+  if (missing.length) warns.push(`画像欠落 ${missing.length} 件 (dataset.csv に該当行なし)`);
+  if (mismatch) warns.push(`ラベル不一致 ${mismatch} 件 (CSVのActualとdataset側ラベルが食い違い)`);
+  errEl.textContent = warns.join(' / ');
+
+  resultEl.style.display = 'block';
+  renderSummary();
+  renderConfusion();
+  buildLabelFilters();
+  renderGrid();
+});
+
+clearBtn.addEventListener('click', () => {
+  csvEl.value = '';
+  errEl.textContent = '';
+  resultEl.style.display = 'none';
+  predictions = [];
+});
+</script>
+</body>
+</html>

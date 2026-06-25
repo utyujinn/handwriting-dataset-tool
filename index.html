@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+<title>手書き文字データセット作成</title>
+<style>
+  :root {
+    --bg: #111;
+    --panel: #1c1c1c;
+    --fg: #eee;
+    --accent: #4cc2ff;
+    --accent-dim: #2b6f8f;
+    --ok: #4caf50;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg); color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    overscroll-behavior: none;
+    touch-action: manipulation;
+  }
+  .app {
+    display: flex;
+    flex-direction: row;
+    gap: 12px;
+    padding: 10px;
+    min-height: 100vh;
+  }
+  .left {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+    width: 140px;
+    flex-shrink: 0;
+  }
+  .digit-btn {
+    background: var(--panel);
+    color: var(--fg);
+    border: 2px solid #333;
+    border-radius: 8px;
+    padding: 8px 4px;
+    font-size: 18px;
+    font-weight: bold;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 56px;
+    user-select: none;
+  }
+  .digit-btn.active {
+    border-color: var(--accent);
+    background: var(--accent-dim);
+  }
+  .digit-btn .count {
+    font-size: 11px;
+    font-weight: normal;
+    opacity: 0.8;
+    margin-top: 2px;
+  }
+  .right {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+  }
+  .status {
+    background: var(--panel);
+    padding: 8px 12px;
+    border-radius: 6px;
+    font-size: 14px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .status .label { font-size: 22px; font-weight: bold; color: var(--accent); }
+  .canvas-wrap {
+    align-self: center;
+    background: #222;
+    padding: 4px;
+    border-radius: 8px;
+    border: 2px solid #333;
+    touch-action: none;
+  }
+  #draw {
+    display: block;
+    background: #fff;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    cursor: crosshair;
+  }
+  .tools {
+    display: flex;
+    gap: 8px;
+  }
+  .tool-btn {
+    flex: 1;
+    background: var(--panel);
+    color: var(--fg);
+    border: 2px solid #333;
+    border-radius: 8px;
+    padding: 10px;
+    font-size: 14px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .tool-btn.active {
+    border-color: var(--accent);
+    background: var(--accent-dim);
+  }
+  .actions {
+    display: flex;
+    gap: 8px;
+  }
+  button.action {
+    flex: 1;
+    border: none;
+    padding: 14px;
+    font-size: 16px;
+    font-weight: bold;
+    border-radius: 8px;
+    cursor: pointer;
+    color: #fff;
+  }
+  .clear { background: #555; }
+  .save  { background: var(--ok); }
+  .save:disabled { background: #333; color: #777; }
+  .toast {
+    position: fixed;
+    bottom: 16px; left: 50%;
+    transform: translateX(-50%);
+    background: rgba(0,0,0,0.85);
+    color: #fff;
+    padding: 10px 16px;
+    border-radius: 6px;
+    font-size: 14px;
+    opacity: 0; transition: opacity 0.2s;
+    pointer-events: none;
+    z-index: 100;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="left" id="digits"></div>
+  <div class="right">
+    <div class="status">
+      <span>現在のラベル: <span class="label" id="currentLabel">0</span></span>
+      <span style="display:flex; gap:10px; align-items:center;">
+        <span id="totalCount" style="font-size:12px; opacity:0.7;">合計: 0</span>
+        <a href="/edit" style="color:var(--accent); font-size:12px; text-decoration:none;">編集</a>
+        <a href="/predict" style="color:var(--accent); font-size:12px; text-decoration:none;">予測</a>
+      </span>
+    </div>
+    <div class="canvas-wrap">
+      <canvas id="draw" width="9" height="16"></canvas>
+    </div>
+    <div class="tools">
+      <button class="tool-btn active" id="penBtn">✎ ペン</button>
+      <button class="tool-btn" id="eraserBtn">⌫ 消しゴム</button>
+    </div>
+    <div class="actions">
+      <button class="action clear" id="clearBtn">クリア</button>
+      <button class="action save" id="saveBtn">保存</button>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const GRID_W = 9, GRID_H = 16;
+const draw = document.getElementById('draw');
+const ctx  = draw.getContext('2d');
+const digitsEl = document.getElementById('digits');
+const currentLabelEl = document.getElementById('currentLabel');
+const totalCountEl = document.getElementById('totalCount');
+const clearBtn = document.getElementById('clearBtn');
+const saveBtn = document.getElementById('saveBtn');
+const penBtn = document.getElementById('penBtn');
+const eraserBtn = document.getElementById('eraserBtn');
+const toast = document.getElementById('toast');
+
+// State
+let currentLabel = 0;
+let counts = Array(10).fill(0);
+let grid = new Uint8Array(GRID_W * GRID_H); // 0/1
+let tool = 'pen';        // 'pen' | 'eraser'
+let isDrawing = false;
+let lastCell = null;     // {x, y}
+
+function sizeCanvas() {
+  // Make the displayed canvas as large as possible while keeping 9:16 ratio
+  // and fitting within the viewport. The canvas backing store stays 9x16.
+  const wrap = draw.parentElement;
+  const maxW = wrap.parentElement.clientWidth - 8; // padding allowance
+  const maxH = window.innerHeight - 220;           // leave room for status/tools/actions
+  const ratio = GRID_W / GRID_H;
+  let w = Math.min(maxW, maxH * ratio);
+  // snap to multiples of 9 for crisp pixels
+  w = Math.max(GRID_W * 10, Math.floor(w / GRID_W) * GRID_W);
+  const h = w / ratio;
+  draw.style.width  = w + 'px';
+  draw.style.height = h + 'px';
+}
+
+function renderGrid() {
+  const img = ctx.createImageData(GRID_W, GRID_H);
+  for (let i = 0; i < grid.length; i++) {
+    const v = grid[i] ? 0 : 255; // 1=ink(black), 0=bg(white)
+    img.data[i*4]   = v;
+    img.data[i*4+1] = v;
+    img.data[i*4+2] = v;
+    img.data[i*4+3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+function clearGrid() {
+  grid.fill(0);
+  renderGrid();
+}
+
+function buildDigitButtons() {
+  digitsEl.innerHTML = '';
+  for (let d = 0; d < 10; d++) {
+    const b = document.createElement('button');
+    b.className = 'digit-btn' + (d === currentLabel ? ' active' : '');
+    b.dataset.d = d;
+    b.innerHTML = `<span>${d}</span><span class="count" id="count-${d}">${counts[d]}</span>`;
+    b.addEventListener('click', () => {
+      currentLabel = d;
+      currentLabelEl.textContent = d;
+      [...digitsEl.children].forEach(c => c.classList.toggle('active', +c.dataset.d === d));
+    });
+    digitsEl.appendChild(b);
+  }
+}
+
+function refreshCountsUI() {
+  let total = 0;
+  for (let d = 0; d < 10; d++) {
+    const el = document.getElementById('count-' + d);
+    if (el) el.textContent = counts[d];
+    total += counts[d];
+  }
+  totalCountEl.textContent = '合計: ' + total;
+}
+
+async function fetchCounts() {
+  try {
+    const r = await fetch('/counts');
+    if (!r.ok) return;
+    const j = await r.json();
+    counts = j.counts;
+    refreshCountsUI();
+  } catch (e) { /* offline ok */ }
+}
+
+function getCell(e) {
+  const r = draw.getBoundingClientRect();
+  const t = e.touches ? e.touches[0] : e;
+  const x = Math.floor((t.clientX - r.left) / r.width  * GRID_W);
+  const y = Math.floor((t.clientY - r.top)  / r.height * GRID_H);
+  if (x < 0 || x >= GRID_W || y < 0 || y >= GRID_H) return null;
+  return { x, y };
+}
+
+function paintCell(c) {
+  if (!c) return;
+  const idx = c.y * GRID_W + c.x;
+  const want = tool === 'pen' ? 1 : 0;
+  if (grid[idx] !== want) {
+    grid[idx] = want;
+    renderGrid();
+  }
+}
+
+// Bresenham-like line so fast drags fill every intermediate cell.
+function paintLine(a, b) {
+  if (!a || !b) { paintCell(b); return; }
+  let x0 = a.x, y0 = a.y, x1 = b.x, y1 = b.y;
+  const dx = Math.abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+  const dy = -Math.abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+  let err = dx + dy;
+  while (true) {
+    paintCell({ x: x0, y: y0 });
+    if (x0 === x1 && y0 === y1) break;
+    const e2 = 2 * err;
+    if (e2 >= dy) { err += dy; x0 += sx; }
+    if (e2 <= dx) { err += dx; y0 += sy; }
+  }
+}
+
+function start(e) {
+  e.preventDefault();
+  isDrawing = true;
+  const c = getCell(e);
+  paintCell(c);
+  lastCell = c;
+}
+function move(e) {
+  if (!isDrawing) return;
+  e.preventDefault();
+  const c = getCell(e);
+  if (!c) return;
+  paintLine(lastCell, c);
+  lastCell = c;
+}
+function end(e) {
+  if (!isDrawing) return;
+  e.preventDefault();
+  isDrawing = false;
+  lastCell = null;
+}
+
+draw.addEventListener('mousedown', start);
+draw.addEventListener('mousemove', move);
+window.addEventListener('mouseup', end);
+draw.addEventListener('touchstart', start, { passive: false });
+draw.addEventListener('touchmove',  move,  { passive: false });
+draw.addEventListener('touchend',   end,   { passive: false });
+draw.addEventListener('touchcancel',end,   { passive: false });
+
+penBtn.addEventListener('click', () => {
+  tool = 'pen';
+  penBtn.classList.add('active');
+  eraserBtn.classList.remove('active');
+});
+eraserBtn.addEventListener('click', () => {
+  tool = 'eraser';
+  eraserBtn.classList.add('active');
+  penBtn.classList.remove('active');
+});
+
+function showToast(msg, ok = true) {
+  toast.textContent = msg;
+  toast.style.background = ok ? 'rgba(0,120,0,0.9)' : 'rgba(180,0,0,0.9)';
+  toast.classList.add('show');
+  setTimeout(() => toast.classList.remove('show'), 1200);
+}
+
+clearBtn.addEventListener('click', clearGrid);
+
+saveBtn.addEventListener('click', async () => {
+  let inkCount = 0;
+  for (let i = 0; i < grid.length; i++) inkCount += grid[i];
+  if (inkCount < 2) { showToast('何か描いてください', false); return; }
+  saveBtn.disabled = true;
+  try {
+    const r = await fetch('/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: currentLabel, pixels: Array.from(grid) })
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    counts = j.counts;
+    refreshCountsUI();
+    clearGrid();
+    showToast(`ラベル ${currentLabel} を保存 (${counts[currentLabel]})`);
+  } catch (e) {
+    showToast('保存失敗: ' + e.message, false);
+  } finally {
+    saveBtn.disabled = false;
+  }
+});
+
+window.addEventListener('resize', sizeCanvas);
+
+buildDigitButtons();
+sizeCanvas();
+clearGrid();
+fetchCounts();
+</script>
+</body>
+</html>

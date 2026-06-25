@@ -1,0 +1,14 @@
+# Xournal++ autosave
+.*.autosave.xopp
+
+# Python
+__pycache__/
+*.pyc
+
+# Editor / OS
+.DS_Store
+*.swp
+*~
+
+# Temporary CSV write target
+dataset.csv.tmp

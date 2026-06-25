@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>データセット編集</title>
+<style>
+  :root {
+    --bg: #111;
+    --panel: #1c1c1c;
+    --fg: #eee;
+    --accent: #4cc2ff;
+    --accent-dim: #2b6f8f;
+    --danger: #ff4d4d;
+    --ok: #4caf50;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg); color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  .topbar {
+    position: sticky; top: 0; z-index: 10;
+    background: var(--panel);
+    padding: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    border-bottom: 1px solid #333;
+  }
+  .topbar .group {
+    display: flex; gap: 4px; flex-wrap: wrap; align-items: center;
+  }
+  .filter-btn {
+    background: #2a2a2a;
+    color: var(--fg);
+    border: 2px solid #333;
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 13px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .filter-btn.active {
+    border-color: var(--accent);
+    background: var(--accent-dim);
+  }
+  .spacer { flex: 1; }
+  .info {
+    font-size: 13px;
+    opacity: 0.85;
+  }
+  .danger-btn {
+    background: var(--danger);
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    padding: 8px 14px;
+    font-size: 14px;
+    font-weight: bold;
+    cursor: pointer;
+  }
+  .danger-btn:disabled { background: #444; color: #888; cursor: not-allowed; }
+  .ghost-btn {
+    background: transparent;
+    color: var(--fg);
+    border: 1px solid #555;
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  a.nav { color: var(--accent); text-decoration: none; font-size: 13px; }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+    gap: 6px;
+    padding: 10px;
+  }
+  .cell {
+    position: relative;
+    background: #222;
+    border: 2px solid #333;
+    border-radius: 6px;
+    padding: 4px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .cell.selected {
+    border-color: var(--danger);
+    background: #3a1010;
+  }
+  .cell canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 9 / 16;
+    background: #fff;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    border-radius: 3px;
+  }
+  .cell .meta {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    margin-top: 3px;
+    opacity: 0.85;
+  }
+  .cell .label { font-weight: bold; color: var(--accent); font-size: 13px; }
+  .cell.selected .label { color: var(--danger); }
+
+  .empty {
+    padding: 40px;
+    text-align: center;
+    opacity: 0.6;
+  }
+  .toast {
+    position: fixed;
+    bottom: 16px; left: 50%;
+    transform: translateX(-50%);
+    background: rgba(0,0,0,0.85);
+    color: #fff;
+    padding: 10px 16px;
+    border-radius: 6px;
+    font-size: 14px;
+    opacity: 0; transition: opacity 0.2s;
+    pointer-events: none;
+    z-index: 100;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div class="group" id="filters"></div>
+  <span class="spacer"></span>
+  <span class="info" id="info">読み込み中…</span>
+  <button class="ghost-btn" id="selectAllBtn">表示中を全選択</button>
+  <button class="ghost-btn" id="clearSelBtn">選択解除</button>
+  <button class="danger-btn" id="deleteBtn" disabled>削除</button>
+  <a class="nav" href="/">← 入力ページ</a>
+</div>
+<div id="grid" class="grid"></div>
+<div id="empty" class="empty" style="display:none;">データがありません</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const GRID_W = 9, GRID_H = 16;
+const gridEl = document.getElementById('grid');
+const emptyEl = document.getElementById('empty');
+const filtersEl = document.getElementById('filters');
+const infoEl = document.getElementById('info');
+const deleteBtn = document.getElementById('deleteBtn');
+const selectAllBtn = document.getElementById('selectAllBtn');
+const clearSelBtn = document.getElementById('clearSelBtn');
+const toast = document.getElementById('toast');
+
+let items = [];                  // [{i, label, pixels}]
+let selected = new Set();        // CSV index (i)
+let filter = 'all';              // 'all' | 0..9
+
+function showToast(msg, ok = true) {
+  toast.textContent = msg;
+  toast.style.background = ok ? 'rgba(0,120,0,0.9)' : 'rgba(180,0,0,0.9)';
+  toast.classList.add('show');
+  setTimeout(() => toast.classList.remove('show'), 1400);
+}
+
+function buildFilters() {
+  filtersEl.innerHTML = '';
+  const labels = ['all', 0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+  labels.forEach(l => {
+    const b = document.createElement('button');
+    b.className = 'filter-btn' + (l === filter ? ' active' : '');
+    b.textContent = l === 'all' ? 'すべて' : l;
+    b.addEventListener('click', () => {
+      filter = l;
+      [...filtersEl.children].forEach((c, idx) => c.classList.toggle('active', labels[idx] === filter));
+      render();
+    });
+    filtersEl.appendChild(b);
+  });
+}
+
+function visibleItems() {
+  return filter === 'all' ? items : items.filter(it => it.label === filter);
+}
+
+function drawCellCanvas(canvas, pixels) {
+  canvas.width = GRID_W;
+  canvas.height = GRID_H;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(GRID_W, GRID_H);
+  for (let i = 0; i < pixels.length; i++) {
+    const v = pixels[i] ? 0 : 255;
+    img.data[i*4] = v; img.data[i*4+1] = v; img.data[i*4+2] = v; img.data[i*4+3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+function render() {
+  const vis = visibleItems();
+  gridEl.innerHTML = '';
+  emptyEl.style.display = vis.length === 0 ? 'block' : 'none';
+
+  for (const it of vis) {
+    const cell = document.createElement('div');
+    cell.className = 'cell' + (selected.has(it.i) ? ' selected' : '');
+    cell.dataset.i = it.i;
+
+    const cv = document.createElement('canvas');
+    drawCellCanvas(cv, it.pixels);
+
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.innerHTML = `<span class="label">${it.label}</span><span>#${it.i}</span>`;
+
+    cell.appendChild(cv);
+    cell.appendChild(meta);
+    cell.addEventListener('click', () => {
+      if (selected.has(it.i)) selected.delete(it.i);
+      else selected.add(it.i);
+      cell.classList.toggle('selected');
+      updateInfo();
+    });
+    gridEl.appendChild(cell);
+  }
+  updateInfo();
+}
+
+function updateInfo() {
+  const total = items.length;
+  const vis = visibleItems().length;
+  const sel = selected.size;
+  infoEl.textContent = `全${total}件 / 表示${vis}件 / 選択${sel}件`;
+  deleteBtn.disabled = sel === 0;
+  deleteBtn.textContent = sel ? `削除 (${sel})` : '削除';
+}
+
+async function loadData() {
+  try {
+    const r = await fetch('/data');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    items = j.items;
+    // drop selections that no longer exist
+    const existing = new Set(items.map(it => it.i));
+    selected = new Set([...selected].filter(i => existing.has(i)));
+    render();
+  } catch (e) {
+    showToast('読み込み失敗: ' + e.message, false);
+  }
+}
+
+selectAllBtn.addEventListener('click', () => {
+  for (const it of visibleItems()) selected.add(it.i);
+  render();
+});
+
+clearSelBtn.addEventListener('click', () => {
+  selected.clear();
+  render();
+});
+
+deleteBtn.addEventListener('click', async () => {
+  if (selected.size === 0) return;
+  if (!confirm(`${selected.size}件を削除します。よろしいですか?`)) return;
+  const indices = [...selected];
+  deleteBtn.disabled = true;
+  try {
+    const r = await fetch('/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ indices })
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    selected.clear();
+    showToast(`${j.deleted}件 削除しました`);
+    await loadData();
+  } catch (e) {
+    showToast('削除失敗: ' + e.message, false);
+  } finally {
+    deleteBtn.disabled = false;
+  }
+});
+
+buildFilters();
+loadData();
+</script>
+</body>
+</html>
